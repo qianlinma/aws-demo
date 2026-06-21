@@ -1,0 +1,36 @@
+# 我们先开发这个 yml，是因为 CodeBuild 需要一份“构建说明书”。
+# 这份文件会告诉 CodeBuild：什么时候登录 ECR、什么时候 build Docker image、什么时候 push image。
+# 现在先只写最小内容，确认 CodeBuild 将来能读懂并执行这个文件。
+version: 0.2
+
+# phases 里面放 CodeBuild 的执行阶段。
+phases:
+  # pre_build 阶段通常放构建前的准备工作。
+  # 这里先只做一件事：登录 Amazon ECR。
+  pre_build:
+    # commands 里面是一条一条 shell 命令，CodeBuild 会按顺序执行。
+    commands:
+      # 使用 AWS CLI 获取 ECR 临时登录密码，再交给 docker login 登录当前账号的 ECR。
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+
+  # build 阶段是真正执行构建命令的地方。
+  build:
+    # commands 里面是一条一条 shell 命令，CodeBuild 会按顺序执行。
+    commands:
+      # demo-backend-local 是我们给这次构建出来的本地 image 起的临时名字。
+      # demo/Code/backend/api 是 backend 代码目录，也是 backend Dockerfile 所在目录。
+      # Docker 会在这个目录里寻找 Dockerfile，并把这个目录作为 build context。
+      # 使用 backend 的 Dockerfile 构建一个本地 Docker image。
+      # 这里只构建到 CodeBuild 临时机器本地，还没有 push 到 ECR。
+      - docker build -t demo-backend-local demo/Code/backend/api
+
+      # 给本地 image 打上 ECR 地址标签。
+      # Docker push 必须使用完整 ECR repository 地址作为 image tag。
+      - docker tag demo-backend-local:latest $REPOSITORY_URI:latest
+
+      # 把打好 ECR tag 的 image 上传到 backend ECR。
+      # 现在先使用 latest，dev 阶段简单直观；后面再改成 commit sha。
+      - docker push $REPOSITORY_URI:latest
+
+      # 如果 docker build 成功，打印这句话帮助我们在日志里确认。
+      - echo "Backend buildspec is ready"
