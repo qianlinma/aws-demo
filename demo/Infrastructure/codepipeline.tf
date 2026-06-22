@@ -236,6 +236,9 @@ resource "aws_codepipeline" "backend" {
 
         # CODE_ZIP 表示把 GitHub 源码打包成 zip 传给下一步。
         OutputArtifactFormat = "CODE_ZIP"
+
+        # DetectChanges = true 表示 GitHub main 分支有新 commit 时自动触发 pipeline。
+        DetectChanges = "true"
       }
     }
   }
@@ -377,6 +380,9 @@ resource "aws_codepipeline" "frontend" {
 
         # CODE_ZIP 表示把 GitHub 源码打包成 zip 传给下一步。
         OutputArtifactFormat = "CODE_ZIP"
+
+        # DetectChanges = true 表示 GitHub main 分支有新 commit 时自动触发 pipeline。
+        DetectChanges = "true"
       }
     }
   }
