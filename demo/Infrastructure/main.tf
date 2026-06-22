@@ -758,6 +758,13 @@ resource "aws_ecs_service" "backend" {
     security_groups  = [aws_security_group.backend_task.id] # backend task 绑定这个 security group。
     assign_public_ip = false                                # 不给 task 分配公网 IP，避免公网直连。
   }
+
+  # CodePipeline 的 Deploy stage 会更新 ECS service 使用的新 task definition revision。
+  # 如果 Terraform 继续强制管理 task_definition，下一次 apply 可能把 service 回滚到旧 revision。
+  # 所以这里让 Terraform 忽略 task_definition 的漂移，把部署版本交给 CodePipeline 管。
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
 }
 
 # 创建 frontend ECS Service。
@@ -781,6 +788,13 @@ resource "aws_ecs_service" "frontend" {
     subnets          = aws_subnet.private[*].id
     security_groups  = [aws_security_group.frontend_task.id]
     assign_public_ip = false
+  }
+
+  # CodePipeline 的 frontend Deploy stage 会更新 ECS service 使用的新 task definition revision。
+  # 如果 Terraform 继续强制管理 task_definition，下一次 apply 可能把 frontend service 回滚到旧 revision。
+  # 所以这里让 Terraform 忽略 task_definition 的漂移，把部署版本交给 CodePipeline 管。
+  lifecycle {
+    ignore_changes = [task_definition]
   }
 }
 

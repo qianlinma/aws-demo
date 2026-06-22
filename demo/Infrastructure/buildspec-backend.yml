@@ -13,6 +13,11 @@ phases:
       # 使用 AWS CLI 获取 ECR 临时登录密码，再交给 docker login 登录当前账号的 ECR。
       - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
 
+      # CODEBUILD_RESOLVED_SOURCE_VERSION 是 CodeBuild 从 CodePipeline 收到的 Git commit sha。
+      # 这里取前 7 位作为 Docker image tag，例如 8902585。
+      # 这样每次代码变更都会生成不同 tag，不再所有版本都叫 latest。
+      - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-7)
+
   # build 阶段是真正执行构建命令的地方。
   build:
     # commands 里面是一条一条 shell 命令，CodeBuild 会按顺序执行。
@@ -22,15 +27,31 @@ phases:
       # Docker 会在这个目录里寻找 Dockerfile，并把这个目录作为 build context。
       # 使用 backend 的 Dockerfile 构建一个本地 Docker image。
       # 这里只构建到 CodeBuild 临时机器本地，还没有 push 到 ECR。
-      - docker build -t demo-backend-local demo/Code/backend/api
+      # ECS task definition 配置的是 ARM64，所以这里必须构建 linux/arm64 image。
+      - docker build --platform linux/arm64 -t demo-backend-local:$IMAGE_TAG demo/Code/backend/api
 
       # 给本地 image 打上 ECR 地址标签。
       # Docker push 必须使用完整 ECR repository 地址作为 image tag。
-      - docker tag demo-backend-local:latest $REPOSITORY_URI:latest
+      - docker tag demo-backend-local:$IMAGE_TAG $REPOSITORY_URI:$IMAGE_TAG
 
       # 把打好 ECR tag 的 image 上传到 backend ECR。
-      # 现在先使用 latest，dev 阶段简单直观；后面再改成 commit sha。
-      - docker push $REPOSITORY_URI:latest
+      # 这里使用 commit sha tag，避免多个版本都覆盖同一个 latest。
+      - docker push $REPOSITORY_URI:$IMAGE_TAG
+
+      # 生成 ECS deploy 需要的 imagedefinitions.json 文件。
+      # ECS Deploy stage 不会自己猜“哪个 container 要换哪个 image”。
+      # 所以我们要明确告诉它：container 名字是 demo-backend，新 image 是 $REPOSITORY_URI:$IMAGE_TAG。
+      # name 必须和 ECS task definition 里的 container name 完全一致。
+      # imageUri 必须是刚刚 push 到 ECR 的完整 image 地址。
+      - printf '[{"name":"demo-backend","imageUri":"%s"}]' "$REPOSITORY_URI:$IMAGE_TAG" > imagedefinitions.json
 
       # 如果 docker build 成功，打印这句话帮助我们在日志里确认。
       - echo "Backend buildspec is ready"
+
+# artifacts 表示 CodeBuild 要交回给 CodePipeline 的文件。
+# 这里交回 imagedefinitions.json，给下一步 ECS Deploy stage 使用。
+artifacts:
+  # files 是要输出的文件列表。
+  files:
+    # imagedefinitions.json 告诉 ECS Deploy stage 用哪个新 image 更新哪个 container。
+    - imagedefinitions.json

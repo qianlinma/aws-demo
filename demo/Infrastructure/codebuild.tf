@@ -72,6 +72,19 @@ resource "aws_iam_role_policy" "codebuild_backend_logs" {
           "ecr:UploadLayerPart"
         ]
         Resource = aws_ecr_repository.backend.arn
+      },
+      # 第四组权限：允许 CodeBuild 读取 CodePipeline 放在 S3 artifact bucket 里的源码包。
+      # 接入 CodePipeline 后，GitHub 源码不是 CodeBuild 自己拉的。
+      # CodePipeline 会先把 GitHub 代码下载下来，打包成 artifact，放进下面这个 S3 bucket。
+      # CodeBuild 再从这个 bucket 读取源码 artifact，然后执行 buildspec。
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:GetObjectVersion",
+          "s3:PutObject"
+        ]
+        Resource = "${aws_s3_bucket.codepipeline_artifacts.arn}/*"
       }
     ]
   })
@@ -85,16 +98,18 @@ resource "aws_codebuild_project" "backend" {
   service_role  = aws_iam_role.codebuild_backend.arn
   build_timeout = 10
 
-  # 现在还没有接 GitHub 或 CodePipeline，所以先用 NO_SOURCE。
-  # 这表示 CodeBuild 不会自己去拉代码，只运行我们直接传给它的 buildspec 内容。
+  # 现在开始接 CodePipeline，所以 source 改成 CODEPIPELINE。
+  # 这表示 CodeBuild 不再自己找代码，而是等 CodePipeline 把 GitHub 代码传进来。
   source {
-    type      = "NO_SOURCE"
+    type      = "CODEPIPELINE"
     buildspec = file("${path.module}/buildspec-backend.yml")
   }
 
-  # 现在只是验证 buildspec 能执行，不需要生成任何构建产物。
+  # artifacts 也改成 CODEPIPELINE。
+  # 这表示构建输出如果有产物，也交回给 CodePipeline 管理。
+  # 当前 backend buildspec 主要是 push Docker image 到 ECR，所以暂时没有额外文件产物。
   artifacts {
-    type = "NO_ARTIFACTS"
+    type = "CODEPIPELINE"
   }
 
   # CodeBuild 会启动一个临时 Linux container，在里面执行 buildspec 的 commands。
@@ -128,6 +143,142 @@ resource "aws_codebuild_project" "backend" {
 
       # 当前 Terraform 创建的 backend ECR repository URL。
       value = aws_ecr_repository.backend.repository_url
+    }
+  }
+}
+
+# 创建 frontend CodeBuild 使用的 IAM Role。
+resource "aws_iam_role" "codebuild_frontend" {
+  # 这个名字会显示在 AWS IAM Console 里。
+  name = "demo-frontend-codebuild-role-tf"
+
+  # 复用 CodeBuild 的 trust policy，允许 CodeBuild 服务扮演这个 role。
+  assume_role_policy = data.aws_iam_policy_document.codebuild_assume_role.json
+}
+
+# 给 frontend CodeBuild 配置 CloudWatch Logs、ECR、S3 artifact 权限。
+resource "aws_iam_role_policy" "codebuild_frontend_logs" {
+  # 这个 policy 名字会挂在 frontend CodeBuild role 下面。
+  name = "demo-frontend-codebuild-logs-policy-tf"
+
+  # role 指明这份权限是给哪个 IAM Role 用的。
+  role = aws_iam_role.codebuild_frontend.id
+
+  # policy 里写 frontend CodeBuild 真正能做什么。
+  policy = jsonencode({
+    # IAM policy language 的版本号，固定写这个。
+    Version = "2012-10-17"
+
+    # Statement 是权限列表。
+    Statement = [
+      # 第一组权限：允许 CodeBuild 写 CloudWatch Logs。
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        Resource = "*"
+      },
+      # 第二组权限：允许 CodeBuild 获取 ECR 登录 token。
+      # 这个权限用于 buildspec 里的 aws ecr get-login-password。
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:GetAuthorizationToken"
+        ]
+        Resource = "*"
+      },
+      # 第三组权限：允许 CodeBuild 把 frontend image push 到 frontend ECR。
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:CompleteLayerUpload",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart"
+        ]
+        Resource = aws_ecr_repository.frontend.arn
+      },
+      # 第四组权限：允许 CodeBuild 读取 CodePipeline 放在 S3 artifact bucket 里的源码包。
+      # Build 完成后，也需要把 imagedefinitions.json 写回 artifact bucket。
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:GetObjectVersion",
+          "s3:PutObject"
+        ]
+        Resource = "${aws_s3_bucket.codepipeline_artifacts.arn}/*"
+      }
+    ]
+  })
+}
+
+# 创建 frontend 的 CodeBuild Project。
+# 这个 Project 会构建 frontend Docker image，并 push 到 frontend ECR。
+resource "aws_codebuild_project" "frontend" {
+  # CodeBuild project 名字会显示在 AWS Console 里。
+  name = "demo-frontend-build-tf"
+
+  # description 说明这个 build project 的用途。
+  description = "Run the frontend buildspec for the demo project."
+
+  # service_role 指明 CodeBuild 运行时使用哪个 IAM Role。
+  service_role = aws_iam_role.codebuild_frontend.arn
+
+  # build_timeout 是构建最长运行时间，单位是分钟。
+  build_timeout = 10
+
+  # source = CODEPIPELINE 表示源码由 CodePipeline 传进来。
+  source {
+    # type 指明源码来源是 CodePipeline。
+    type = "CODEPIPELINE"
+
+    # buildspec 指明 frontend 构建说明书内容。
+    buildspec = file("${path.module}/buildspec-frontend.yml")
+  }
+
+  # artifacts = CODEPIPELINE 表示构建输出交回给 CodePipeline。
+  # 这里输出的是 imagedefinitions.json。
+  artifacts {
+    # type 指明 artifact 由 CodePipeline 管理。
+    type = "CODEPIPELINE"
+  }
+
+  # environment 定义 CodeBuild 运行时的临时构建环境。
+  environment {
+    # compute_type 表示构建机器规格；SMALL 对当前 demo 足够。
+    compute_type = "BUILD_GENERAL1_SMALL"
+
+    # image 表示 CodeBuild 使用哪一个官方构建镜像。
+    image = "aws/codebuild/standard:7.0"
+
+    # type 表示这是普通 Linux container 构建环境。
+    type = "LINUX_CONTAINER"
+
+    # privileged_mode 允许 CodeBuild 在构建环境里运行 Docker daemon。
+    # frontend buildspec 也要执行 docker build，所以这里必须打开。
+    privileged_mode = true
+
+    # 给 buildspec 提供 AWS_ACCOUNT_ID 变量。
+    environment_variable {
+      # 变量名；buildspec 里会用 $AWS_ACCOUNT_ID 读取它。
+      name = "AWS_ACCOUNT_ID"
+
+      # 当前 AWS account id，用来拼出 ECR registry 地址。
+      value = data.aws_caller_identity.current.account_id
+    }
+
+    # 给 buildspec 提供 frontend ECR repository 的完整地址。
+    environment_variable {
+      # 变量名；buildspec 里会用 $REPOSITORY_URI 读取它。
+      name = "REPOSITORY_URI"
+
+      # 当前 Terraform 创建的 frontend ECR repository URL。
+      value = aws_ecr_repository.frontend.repository_url
     }
   }
 }
